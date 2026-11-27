@@ -1,9 +1,414 @@
-cconst CONFIG = {chat:'gemini-2.5-flash',tts:'gemini-2.5-flash-preview-tts',voice:'Charon',limit:100};
-function doGet(){return HtmlService.createHtmlOutputFromFile('Index').setTitle('ZION AI').addMetaTag('viewport','width=device-width, initial-scale=1');}
-function reserve_(){const l=LockService.getScriptLock();l.waitLock(5000);try{const p=PropertiesService.getScriptProperties(),d=Utilities.formatDate(new Date(),'Asia/Manila','yyyy-MM-dd');let n=p.getProperty('ZION_DATE')===d?Number(p.getProperty('ZION_COUNT')||0):0;if(n>=CONFIG.limit)throw Error('Naabot ang daily API limit.');p.setProperties({ZION_DATE:d,ZION_COUNT:String(n+1)});}finally{l.releaseLock();}}
-function call_(model,payload){const key=PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');if(!key)throw Error('Walang GEMINI_API_KEY.');if(!/^[\w.-]+$/.test(model))throw Error('Invalid model.');reserve_();const r=UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'post',contentType:'application/json',headers:{'x-goog-api-key':key},payload:JSON.stringify(payload),muteHttpExceptions:true});if(r.getResponseCode()!==200)throw Error('Gemini HTTP '+r.getResponseCode());return JSON.parse(r.getContentText());}
-function askZion(message,history,language){try{if(typeof message!=='string'||!message.trim()||message.length>12000)throw Error('Hindi valid ang mensahe.');const p=PropertiesService.getScriptProperties(),model=p.getProperty('GEMINI_MODEL')||CONFIG.chat;const contents=(Array.isArray(history)?history.slice(-12):[]).filter(x=>x&&['user','model'].includes(x.role)&&typeof x.text==='string').map(x=>({role:x.role,parts:[{text:x.text.slice(0,12000)}]}));contents.push({role:'user',parts:[{text:message}]});const start=Date.now();const d=call_(model,{systemInstruction:{parts:[{text:'Ikaw si ZION, isang kalmado at mapanuring AI assistant. Default na wika ay natural na Tagalog/Taglish. Gumamit ng English kung tahasang hiniling. Maging malinaw at angkop sa pagsasalita. Suriin ang assumptions at alternatives; huwag magkunwaring nakapag-test o nakapag-verify kung hindi. '+(language==='en-US'?'Respond in English.':'')}]},contents,generationConfig:{maxOutputTokens:2048,temperature:0.6}});const answer=(d.candidates?.[0]?.content?.parts||[]).filter(x=>!x.thought&&typeof x.text==='string').map(x=>x.text).join('\n').trim();if(!answer)throw Error('Walang sagot mula sa Gemini.');return {ok:true,answer,tokens:d.usageMetadata?.totalTokenCount||0,ms:Date.now()-start};}catch(e){return {ok:false,error:safeError_(e)};}}
-function speakZion(text,language){try{if(typeof text!=='string'||!text.trim()||text.length>4000)throw Error('Hindi valid ang voice text.');const p=PropertiesService.getScriptProperties();const d=call_(p.getProperty('GEMINI_TTS_MODEL')||CONFIG.tts,{contents:[{parts:[{text:'Read the following text aloud exactly, in a calm, natural, deep male voice, with '+(language==='en-US'?'English':'natural Filipino pronunciation')+'. Do not add commentary.\n\n'+text}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:p.getProperty('GEMINI_TTS_VOICE')||CONFIG.voice}}}}});const a=(d.candidates?.[0]?.content?.parts||[]).find(x=>x.inlineData?.data)?.inlineData;if(!a)throw Error('Walang audio.');return {ok:true,data:a.data,mime:a.mimeType||'audio/L16;rate=24000',tokens:d.usageMetadata?.totalTokenCount||0};}catch(e){return {ok:false,error:safeError_(e)};}}
-function safeError_(e){const s=String(e.message||'');return /^(Gemini HTTP \d+|Walang GEMINI_API_KEY\.|Naabot ang daily API limit\.|Hindi valid ang (mensahe|voice text)\.|Walang sagot mula sa Gemini\.|Walang audio\.|Invalid model\.)$/.test(s)?s:'Hindi makakonekta sa serbisyo.';}
-function getSystemStatus(){const p=PropertiesService.getScriptProperties();return {configured:!!p.getProperty('GEMINI_API_KEY'),model:p.getProperty('GEMINI_MODEL')||CONFIG.chat};}
-function testGeminiConnection(){console.log(JSON.stringify(askZion('Sabihin: Handa na si ZION.',[],'fil-PH')));}
+<!DOCTYPE html>
+<html lang="tl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZION AI Assistant</title>
+  <link rel="preconnect" href="https://googleapis.com">
+  <link href="https://googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-dark: #070b19;
+      --card-bg: rgba(16, 24, 48, 0.72);
+      --card-border: rgba(88, 130, 255, 0.22);
+      --accent-cyan: #00e5ff;
+      --accent-blue: #4f7cff;
+      --accent-purple: #9d4edd;
+      --text-main: #f0f4ff;
+      --text-muted: #8b9bc4;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: 'Inter', sans-serif;
+    }
+
+    body {
+      background: radial-gradient(circle at 50% 20%, #13214a 0%, #070b19 65%, #040711 100%);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 16px;
+      overflow-x: hidden;
+    }
+
+    /* Status Bar */
+    .status-bar {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 0 8px 12px;
+    }
+
+    /* Main 3-Column Bento Grid */
+    .dashboard {
+      display: grid;
+      grid-template-columns: 1fr 1.35fr 1fr;
+      gap: 16px;
+      max-width: 1280px;
+      width: 100%;
+      margin: 0 auto;
+      flex: 1;
+    }
+
+    .column {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 20px;
+      padding: 18px;
+      backdrop-filter: blur(14px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .card-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 1.2px;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+      font-weight: 600;
+    }
+
+    /* Left Column */
+    .greeting h1 {
+      font-size: 28px;
+      font-weight: 600;
+      margin-bottom: 4px;
+      background: linear-gradient(90deg, #ffffff, #93c5fd);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .greeting p {
+      font-size: 14px;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+    }
+
+    .mini-wave {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 22px;
+    }
+
+    .mini-wave span {
+      display: block;
+      width: 3px;
+      height: 8px;
+      background: var(--accent-cyan);
+      border-radius: 3px;
+      animation: wave 1.2s infinite ease-in-out;
+    }
+
+    .mini-wave span:nth-child(odd) { animation-delay: 0.2s; height: 16px; }
+    .mini-wave span:nth-child(3n) { animation-delay: 0.4s; height: 22px; background: var(--accent-purple); }
+
+    @keyframes wave {
+      0%, 100% { transform: scaleY(0.5); opacity: 0.6; }
+      50% { transform: scaleY(1.2); opacity: 1; }
+    }
+
+    .tools-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .tool-btn {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 14px;
+      padding: 12px 8px;
+      color: var(--text-main);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .tool-btn:hover {
+      border-color: var(--accent-cyan);
+      background: rgba(0, 229, 255, 0.1);
+      transform: translateY(-2px);
+    }
+
+    .tool-icon {
+      font-size: 18px;
+    }
+
+    .shortcut-item, .device-item, .schedule-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 12px;
+      background: rgba(255, 255, 255, 0.03);
+      border-radius: 12px;
+      margin-bottom: 8px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .shortcut-item:hover { background: rgba(79, 124, 255, 0.15); }
+    .shortcut-sub { font-size: 11px; color: var(--text-muted); display: block; }
+
+    /* Center Column - ZION Avatar & Chat */
+    .zion-stage {
+      text-align: center;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px;
+    }
+
+    .zion-badge {
+      background: rgba(0, 229, 255, 0.12);
+      border: 1px solid rgba(0, 229, 255, 0.4);
+      color: var(--accent-cyan);
+      padding: 5px 16px;
+      border-radius: 999px;
+      font-size: 11px;
+      letter-spacing: 1.5px;
+      font-weight: 600;
+    }
+
+    .avatar-container {
+      position: relative;
+      width: 170px;
+      height: 170px;
+      margin: 14px 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .avatar-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      border-top-color: var(--accent-cyan);
+      border-bottom-color: var(--accent-purple);
+      animation: spin 6s linear infinite;
+      box-shadow: 0 0 30px rgba(0, 229, 255, 0.25);
+    }
+
+    .avatar-core {
+      width: 142px;
+      height: 142px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 35%, #254185, #0a1128 80%);
+      border: 2px solid rgba(0, 229, 255, 0.5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      box-shadow: inset 0 0 25px rgba(0, 229, 255, 0.4);
+    }
+
+    /* Stylized Male AI Avatar SVG */
+    .avatar-core svg {
+      width: 120px;
+      height: 120px;
+    }
+
+    .zion-intro {
+      background: rgba(10, 16, 36, 0.85);
+      border: 1px solid rgba(0, 229, 255, 0.25);
+      padding: 12px 16px;
+      border-radius: 14px;
+      font-size: 13px;
+      line-height: 1.45;
+      width: 100%;
+      text-align: left;
+    }
+
+    /* Chat Box */
+    .chat-card {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 260px;
+    }
+
+    .chat-messages {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 210px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .msg {
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 13px;
+      line-height: 1.4;
+      max-width: 85%;
+    }
+
+    .msg.zion {
+      background: rgba(30, 45, 88, 0.75);
+      border: 1px solid rgba(88, 130, 255, 0.25);
+      align-self: flex-start;
+    }
+
+    .msg.user {
+      background: linear-gradient(135deg, #2b58de, #5b3cc4);
+      align-self: flex-end;
+    }
+
+    .quick-chips {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+
+    .chip {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: var(--text-muted);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: 0.2s;
+    }
+
+    .chip:hover {
+      color: #fff;
+      border-color: var(--accent-cyan);
+    }
+
+    /* Voice Orb Control */
+    .voice-control {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 12px 0 4px;
+    }
+
+    .mic-orb {
+      width: 74px;
+      height: 74px;
+      border-radius: 50%;
+      border: none;
+      background: radial-gradient(circle at 30% 30%, #00e5ff, #3b5bfd 55%, #9d4edd 100%);
+      color: white;
+      font-size: 26px;
+      cursor: pointer;
+      box-shadow: 0 0 28px rgba(0, 229, 255, 0.55), 0 0 55px rgba(157, 78, 221, 0.35);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .mic-orb:hover { transform: scale(1.06); }
+
+    .mic-orb.listening {
+      animation: pulseOrb 1.2s infinite ease-in-out;
+      background: radial-gradient(circle, #00f5d4, #00bbf9, #9b5de5);
+    }
+
+    @keyframes pulseOrb {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 25px rgba(0, 245, 212, 0.7); }
+      50% { transform: scale(1.14); box-shadow: 0 0 50px rgba(0, 245, 212, 1), 0 0 80px rgba(155, 93, 229, 0.8); }
+    }
+
+    @keyframes spin {
+      100% { transform: rotate(360deg); }
+    }
+
+    .voice-status {
+      margin-top: 10px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--accent-cyan);
+    }
+
+    .voice-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Right Column */
+    .weather-main {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 8px 0 14px;
+    }
+
+    .temp { font-size: 42px; font-weight: 300; }
+    .forecast {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      text-align: center;
+      font-size: 11px;
+      color: var(--text-muted);
+      border-top: 1px solid rgba(255,255,255,0.08);
+      padding-top: 10px;
+    }
+
+    .insight-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .score-ring {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      border: 5px solid var(--accent-purple);
+      border-top-color: var(--accent-cyan);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 15px;
+    }
+
+    .score-ring span { font-size: 9px; font-weight: 400; color: var(--text-muted); }
+
+    .badge-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      display: inline-block;
+      margin-right: 6px;
+    }
+
+    /* Bottom Dock */
+    .bottom-nav {
+      max-width: 720px;
+      width: 100%;
+      margin: 16px auto 0;
+      background: rgba(13, 20, 42, 0.88);
+      border: 1px solid var(--card-border);
+      border-radius: 999px;
+      padding: 8px 24px;
+
